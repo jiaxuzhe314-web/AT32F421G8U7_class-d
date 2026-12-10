@@ -1,0 +1,31 @@
+# ---- Keil / 编译产物 ----
+build/
+objects/
+listings/
+*.o
+*.axf
+*.hex
+*.bin
+*.lib
+*.d
+*.crf
+*.lnp
+*.map
+*.sct
+*.objlist
+compiler.log
+unify_builder.log
+
+# ---- J-Link / 调试日志 ----
+*.log
+JLinkLog.txt
+JLinkSettings.ini
+
+# ---- 编辑器/工具缓存 ----
+.vscode/
+.eide/
+.uvguix.*
+*.uvguix.*
+*.bak
+*.lock
+__pycache__/
