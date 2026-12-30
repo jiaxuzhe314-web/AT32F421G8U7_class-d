@@ -805,6 +805,11 @@ static void bt_parse_info(const char *arg)
   {
     bt_info_state = (uint8_t)state;
     bt_info_valid = 1u;
+
+    /* A natural track end is reported as stopped. Clear both lyric rows now;
+       paused and seeking retain them, and a later track no longer has to
+       supply the first new line before the old lyric disappears. */
+    if(state == 0u) app_lyric_clear();
   }
 }
 

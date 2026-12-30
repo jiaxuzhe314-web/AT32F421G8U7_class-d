@@ -71,9 +71,10 @@
 static char    lyric_show[2][APP_LYRIC_LINE_BYTES];
 static uint8_t lyric_show_valid[2];
 
-/* bumped every time a line lands. the text above is rewritten in place, so its
-   address never changes and a viewer cannot tell new from old by comparing
-   pointers - this is the thing they compare instead. */
+/* bumped every time the visible lines change, including a clear. the text
+   above is rewritten in place, so its address never changes and a viewer
+   cannot tell new from old by comparing pointers - this is the thing they
+   compare instead. */
 static uint32_t lyric_version;
 
 /* add user code end private variables */
@@ -82,6 +83,29 @@ static uint32_t lyric_version;
 /* add user code begin 1 */
 
 /* add user code end 1 */
+
+/**
+  * @brief  clear the lines without waiting for another track
+  * @param  none
+  * @retval none
+  * @note   the version changes only when something was actually cleared. this
+  *         keeps the periodic stopped reports from repainting an empty area.
+  */
+void app_lyric_clear(void)
+{
+  uint8_t i;
+  uint8_t had_lines = 0u;
+
+  for(i = 0u; i < 2u; i++)
+  {
+    if(lyric_show_valid[i] != 0u) had_lines = 1u;
+
+    lyric_show[i][0] = '\0';
+    lyric_show_valid[i] = 0u;
+  }
+
+  if(had_lines != 0u) lyric_version++;
+}
 
 /**
   * @brief  clear the lines
@@ -93,15 +117,8 @@ static uint32_t lyric_version;
   */
 void app_lyric_init(void)
 {
-  uint8_t i;
-
+  app_lyric_clear();
   lyric_version = 0u;
-
-  for(i = 0u; i < 2u; i++)
-  {
-    lyric_show[i][0] = '\0';
-    lyric_show_valid[i] = 0u;
-  }
 }
 
 /**
@@ -163,7 +180,7 @@ const char *app_lyric_line(uint8_t which)
 }
 
 /**
-  * @brief  how many lines have landed
+  * @brief  version of the two lines on screen
   * @param  none
   * @retval a number that changes whenever the lines above do
   * @note   the address app_lyric_line() hands back never changes - the text is

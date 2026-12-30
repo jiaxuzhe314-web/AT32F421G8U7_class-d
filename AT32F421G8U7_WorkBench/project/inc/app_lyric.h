@@ -41,6 +41,11 @@ extern "C" {
    files. this only exists so boot order is explicit. */
 void app_lyric_init(void);
 
+/* clear both rows immediately, for example when the module reports that
+   playback has stopped. repeated calls with no lyric on screen do not bump the
+   version, so a repeated stopped report does not cause needless repainting. */
+void app_lyric_clear(void);
+
 /* hand over one finished lyric line.
 
    this module no longer reads usart2. it used to own the rx ring outright, and
@@ -66,9 +71,10 @@ void app_lyric_push(const char *text, uint16_t len);
    are in the middle of, with the one that just finished above it. */
 const char *app_lyric_line(uint8_t which);
 
-/* how many lines have landed, so a viewer can tell whether there is anything
-   new without comparing the text. the line pointers are stable - the text is
-   rewritten in place - which is exactly why this counter exists. */
+/* a number that changes when a line lands or the rows are cleared, so a viewer
+   can tell whether there is anything new without comparing the text. the line
+   pointers are stable - the text is rewritten in place - which is exactly why
+   this counter exists. */
 uint32_t app_lyric_version(void);
 
 #ifdef __cplusplus
