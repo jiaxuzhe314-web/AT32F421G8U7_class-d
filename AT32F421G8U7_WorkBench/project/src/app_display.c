@@ -130,13 +130,17 @@
 
 /* the pack bar sits in the top band between the equalisers and the number.
    eight pixels tall inside a sixteen pixel row, like the volume bar in the
-   bottom band. it is lit column by column, so only the run that moved is sent. */
+   bottom band. the whole lit run is one colour chosen from the level - red at
+   empty, through amber, to green at full - over a dim track inside a one pixel
+   frame. the run length shows the level as well. */
 #define APP_DISPLAY_PLAYER_BATT_X   216u
 #define APP_DISPLAY_PLAYER_BATT_Y     4u
 #define APP_DISPLAY_PLAYER_BATT_W    64u
 #define APP_DISPLAY_PLAYER_BATT_H     8u
 /* the unfilled track, the same dim grey the progress bar uses */
 #define APP_DISPLAY_PLAYER_BATT_TRACK 0x4208u
+/* the one pixel outline around the bar */
+#define APP_DISPLAY_PLAYER_BATT_FRAME APP_LCD_WHITE
 
 #define APP_DISPLAY_PLAYER_PACK_X   284u
 #define APP_DISPLAY_PLAYER_PACK_W    32u
@@ -330,7 +334,7 @@ static void app_display_player_paint_bt(const app_display_player_type *view);
 static void app_display_player_paint_title(const app_display_player_type *view);
 static void app_display_player_paint_progress(const app_display_player_type *view);
 static void app_display_player_paint_battery(const app_display_player_type *view);
-static uint16_t app_display_player_batt_color(uint16_t col);
+static uint16_t app_display_player_batt_color(uint8_t percent);
 /* add user code end function prototypes */
 
 /* private user code ---------------------------------------------------------*/
@@ -492,21 +496,22 @@ static void app_display_player_paint_top(const app_display_player_type *view)
 }
 
 /**
-  * @brief  one column of the pack bar
-  * @param  col: 0 at the left end of the bar
-  * @retval the rgb565 colour for that column
-  * @note   a spectrum tied to the position rather than to the charge: red at
-  *         the empty end, through amber, to green at the full end. as the bar
-  *         fills it shows which part of the range is lit - a nearly flat pack
-  *         ends in red, a healthy one in green.
+  * @brief  the colour of the pack bar for a level
+  * @param  percent: 0..100
+  * @retval the rgb565 colour, red at empty through amber to green at full
+  * @note   the whole lit run takes this one colour, so the colour moves with
+  *         the level instead of being fixed to a position. the run length still
+  *         shows the level as well.
   */
-static uint16_t app_display_player_batt_color(uint16_t col)
+static uint16_t app_display_player_batt_color(uint8_t percent)
 {
   uint32_t pos;
   uint32_t r;
   uint32_t g;
 
-  pos = ((uint32_t)col * 1000u) / (uint32_t)(APP_DISPLAY_PLAYER_BATT_W - 1u);
+  if(percent > 100u) percent = 100u;
+
+  pos = (uint32_t)percent * 10u;
 
   if(pos < 500u)
   {
@@ -526,17 +531,17 @@ static uint16_t app_display_player_batt_color(uint16_t col)
   * @brief  paint the pack bar in the top band
   * @param  view: the frame
   * @retval none
-  * @note   the same incremental idea as the volume bar: a column's colour
-  *         never changes, so a charge move only lights the columns between the
-  *         old end and the new one, or wipes them back to the dim track. an
+  * @note   the frame and the dim track are laid down on the first frame of a
+  *         visit. the lit run is one solid colour for the whole run, chosen
+  *         from the percentage; because the colour is part of the level, a
+  *         move repaints the interior - the lit run in the new colour, the
+  *         rest back to the track colour - while the frame is left alone. an
   *         unknown reading draws the empty track and nothing else; the number
   *         slot beside it says "--%" through its own cache.
   */
 static void app_display_player_paint_battery(const app_display_player_type *view)
 {
   uint16_t fill;
-  uint16_t old_fill;
-  uint16_t c;
   uint8_t  pct;
 
   pct = view->battery;
@@ -544,49 +549,63 @@ static void app_display_player_paint_battery(const app_display_player_type *view
 
   if(player_battery == 0xFFu)
   {
-    /* first frame of the visit: the whole track, dim */
+    /* first frame of the visit: the frame, one pixel around the bar, then
+       the whole track dim inside it */
+    app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X - 1u),
+                      (uint16_t)(APP_DISPLAY_PLAYER_BATT_Y - 1u),
+                      (uint16_t)(APP_DISPLAY_PLAYER_BATT_W + 2u), 1u,
+                      APP_DISPLAY_PLAYER_BATT_FRAME);
+    app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X - 1u),
+                      (uint16_t)(APP_DISPLAY_PLAYER_BATT_Y + APP_DISPLAY_PLAYER_BATT_H),
+                      (uint16_t)(APP_DISPLAY_PLAYER_BATT_W + 2u), 1u,
+                      APP_DISPLAY_PLAYER_BATT_FRAME);
+    app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X - 1u),
+                      APP_DISPLAY_PLAYER_BATT_Y, 1u,
+                      APP_DISPLAY_PLAYER_BATT_H, APP_DISPLAY_PLAYER_BATT_FRAME);
+    app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X + APP_DISPLAY_PLAYER_BATT_W),
+                      APP_DISPLAY_PLAYER_BATT_Y, 1u,
+                      APP_DISPLAY_PLAYER_BATT_H, APP_DISPLAY_PLAYER_BATT_FRAME);
+
     app_lcd_fill_rect(APP_DISPLAY_PLAYER_BATT_X, APP_DISPLAY_PLAYER_BATT_Y,
                       APP_DISPLAY_PLAYER_BATT_W, APP_DISPLAY_PLAYER_BATT_H,
                       APP_DISPLAY_PLAYER_BATT_TRACK);
-    old_fill = 0u;
-  }
-  else if(player_battery_known != 0u)
-  {
-    old_fill = (uint16_t)(((uint32_t)player_battery *
-                           APP_DISPLAY_PLAYER_BATT_W) / 100u);
-  }
-  else
-  {
-    old_fill = 0u;
   }
 
-  fill = (view->battery_known != 0u)
-         ? (uint16_t)(((uint32_t)pct * APP_DISPLAY_PLAYER_BATT_W) / 100u)
-         : 0u;
-
-  if(fill > old_fill)
+  if(view->battery_known == 0u)
   {
-    for(c = old_fill; c < fill; c++)
+    /* unknown: the empty track. if a real reading was on the glass before,
+       wipe the run it left; on the first frame the track is already there. */
+    if((player_battery != 0xFFu) && (player_battery_known != 0u))
     {
-      app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X + c),
-                        APP_DISPLAY_PLAYER_BATT_Y, 1u,
-                        APP_DISPLAY_PLAYER_BATT_H,
-                        app_display_player_batt_color(c));
+      app_lcd_fill_rect(APP_DISPLAY_PLAYER_BATT_X, APP_DISPLAY_PLAYER_BATT_Y,
+                        APP_DISPLAY_PLAYER_BATT_W, APP_DISPLAY_PLAYER_BATT_H,
+                        APP_DISPLAY_PLAYER_BATT_TRACK);
     }
+
+    player_battery = 0u;
+    player_battery_known = 0u;
+    return;
   }
-  else if(fill < old_fill)
+
+  fill = (uint16_t)(((uint32_t)pct * APP_DISPLAY_PLAYER_BATT_W) / 100u);
+
+  if(fill != 0u)
   {
-    /* give the tail back, in the track colour rather than black, so the full
-       scale stays visible */
+    app_lcd_fill_rect(APP_DISPLAY_PLAYER_BATT_X, APP_DISPLAY_PLAYER_BATT_Y,
+                      fill, APP_DISPLAY_PLAYER_BATT_H,
+                      app_display_player_batt_color(pct));
+  }
+
+  if(fill < (uint16_t)APP_DISPLAY_PLAYER_BATT_W)
+  {
     app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X + fill),
                       APP_DISPLAY_PLAYER_BATT_Y,
-                      (uint16_t)(old_fill - fill),
-                      APP_DISPLAY_PLAYER_BATT_H,
-                      APP_DISPLAY_PLAYER_BATT_TRACK);
+                      (uint16_t)(APP_DISPLAY_PLAYER_BATT_W - fill),
+                      APP_DISPLAY_PLAYER_BATT_H, APP_DISPLAY_PLAYER_BATT_TRACK);
   }
 
-  player_battery = (view->battery_known != 0u) ? pct : 0u;
-  player_battery_known = (view->battery_known != 0u) ? 1u : 0u;
+  player_battery = pct;
+  player_battery_known = 1u;
 }
 
 /**
@@ -1286,7 +1305,7 @@ void app_display_show_player(const app_display_player_type *view)
 
   /* the pack bar beside the percentage. the text slot above has its own cache;
      the bar repaints only when the reading or its known flag moved, and then
-     only the columns between the old and the new end. */
+     redraws its interior in the level's colour and run length. */
   if((player_battery == 0xFFu) ||
      (view->battery_known != player_battery_known) ||
      ((view->battery_known != 0u) && (view->battery != player_battery)))
