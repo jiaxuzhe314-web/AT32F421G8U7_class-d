@@ -47,10 +47,11 @@
        code, not any interrupt handler - for something on the order of ten to
        forty milliseconds. the 1ms tick collapses into one, so ms_tick loses
        time. harmless while shutting down, ruinous mid-run.
-     - the only way to reach a shutdown is to hold the key for five seconds,
-       and the key is what holds the power rail up. so between the shutdown
-       firing and the user letting go, the rail is still there and the main
-       loop still gets to run - which is exactly the window this save uses. */
+     - the only way to reach a shutdown is to hold the key for the shutdown
+       hold (RUN_SHUTDOWN_MS in app_input.h), and the key is what holds the
+       power rail up. so between the shutdown firing and the user letting go,
+       the rail is still there and the main loop still gets to run - which is
+       exactly the window this save uses. */
 /* add user code end 0 */
 
 /* private typedef -----------------------------------------------------------*/

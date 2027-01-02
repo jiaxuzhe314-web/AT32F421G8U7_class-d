@@ -113,23 +113,33 @@
 #define APP_DISPLAY_PLAYER_PROG_W    312u
 #define APP_DISPLAY_PLAYER_PROG_H      8u
 
-/* the top band is three slots that move independently of each other: the input
-   mode, the two equalisers, and the pack. each keeps the text last painted in
-   it, so a slot whose content has not moved costs a string compare and no bus
-   traffic at all - a pack reading arriving once a second no longer repaints the
-   mode label with it, and a curve the phone changed no longer repaints the
-   pack.
+/* the top band carries three groups: the input mode, the two equalisers, and
+   the pack. the pack group is two pieces of its own: a level bar and the
+   percentage text beside it. the text keeps the slot cache it always had and
+   the bar keeps a percentage cache, so neither paints over the other.
 
-   the widths are the widest each slot can be asked to show: four hanzi for a
-   mode label, "EQ:" plus two preset names for the equalisers, and "100%" for
-   the pack. the pack slot is right aligned inside itself and ends four pixels
-   short of the right edge, which is where the number has always ended. */
+   the widths are the widest each piece can be asked to show: four hanzi for a
+   mode label (68), "EQ:" plus a two-hanzi bluetooth curve, a plus sign and a
+   four-hanzi amplifier preset with a digit (136), the pack bar (64), and
+   "100%" for the pack text (32), which ends four pixels short of the right
+   edge. */
 #define APP_DISPLAY_PLAYER_MODE_X     4u
 #define APP_DISPLAY_PLAYER_MODE_W    68u
 #define APP_DISPLAY_PLAYER_EQ_X      76u
-#define APP_DISPLAY_PLAYER_EQ_W     160u
-#define APP_DISPLAY_PLAYER_PACK_X   240u
-#define APP_DISPLAY_PLAYER_PACK_W    76u
+#define APP_DISPLAY_PLAYER_EQ_W     136u
+
+/* the pack bar sits in the top band between the equalisers and the number.
+   eight pixels tall inside a sixteen pixel row, like the volume bar in the
+   bottom band. it is lit column by column, so only the run that moved is sent. */
+#define APP_DISPLAY_PLAYER_BATT_X   216u
+#define APP_DISPLAY_PLAYER_BATT_Y     4u
+#define APP_DISPLAY_PLAYER_BATT_W    64u
+#define APP_DISPLAY_PLAYER_BATT_H     8u
+/* the unfilled track, the same dim grey the progress bar uses */
+#define APP_DISPLAY_PLAYER_BATT_TRACK 0x4208u
+
+#define APP_DISPLAY_PLAYER_PACK_X   284u
+#define APP_DISPLAY_PLAYER_PACK_W    32u
 
 /* the bluetooth row is two slots for the same reason: the module's own state
    with its signal strength on the left, and the knob's track marker on the
@@ -274,6 +284,12 @@ static char     player_volume_num[APP_DISPLAY_PLAYER_NUM_BYTES];
 static uint16_t player_position_s = 0xFFFFu;
 static uint16_t player_duration_s = 0xFFFFu;
 
+/* the pack bar's last painted percentage and whether the reading behind it
+   was known. 0xFF means the bar is not on the glass yet (first frame of a
+   visit), which forces the dim track to be laid down. */
+static uint8_t player_battery = 0xFFu;
+static uint8_t player_battery_known = 0u;
+
 /* the two lyric lines, wrapped out of whatever the module sent. built here
    rather than on the stack: the player frame is already the deepest call in the
    main loop, and the source line is 128 bytes of utf-8 that has to come apart on
@@ -313,6 +329,8 @@ static void app_display_player_paint_volume(const app_display_player_type *view)
 static void app_display_player_paint_bt(const app_display_player_type *view);
 static void app_display_player_paint_title(const app_display_player_type *view);
 static void app_display_player_paint_progress(const app_display_player_type *view);
+static void app_display_player_paint_battery(const app_display_player_type *view);
+static uint16_t app_display_player_batt_color(uint16_t col);
 /* add user code end function prototypes */
 
 /* private user code ---------------------------------------------------------*/
@@ -471,6 +489,104 @@ static void app_display_player_paint_top(const app_display_player_type *view)
                                 APP_DISPLAY_PLAYER_TOP_Y,
                                 APP_DISPLAY_PLAYER_PACK_W, 1u, pack,
                                 player_top_pack, APP_DISPLAY_PLAYER_PACK_BYTES);
+}
+
+/**
+  * @brief  one column of the pack bar
+  * @param  col: 0 at the left end of the bar
+  * @retval the rgb565 colour for that column
+  * @note   a spectrum tied to the position rather than to the charge: red at
+  *         the empty end, through amber, to green at the full end. as the bar
+  *         fills it shows which part of the range is lit - a nearly flat pack
+  *         ends in red, a healthy one in green.
+  */
+static uint16_t app_display_player_batt_color(uint16_t col)
+{
+  uint32_t pos;
+  uint32_t r;
+  uint32_t g;
+
+  pos = ((uint32_t)col * 1000u) / (uint32_t)(APP_DISPLAY_PLAYER_BATT_W - 1u);
+
+  if(pos < 500u)
+  {
+    r = 255u;
+    g = (pos * 510u) / 1000u;
+  }
+  else
+  {
+    r = ((1000u - pos) * 510u) / 1000u;
+    g = 255u;
+  }
+
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5));
+}
+
+/**
+  * @brief  paint the pack bar in the top band
+  * @param  view: the frame
+  * @retval none
+  * @note   the same incremental idea as the volume bar: a column's colour
+  *         never changes, so a charge move only lights the columns between the
+  *         old end and the new one, or wipes them back to the dim track. an
+  *         unknown reading draws the empty track and nothing else; the number
+  *         slot beside it says "--%" through its own cache.
+  */
+static void app_display_player_paint_battery(const app_display_player_type *view)
+{
+  uint16_t fill;
+  uint16_t old_fill;
+  uint16_t c;
+  uint8_t  pct;
+
+  pct = view->battery;
+  if(pct > 100u) pct = 100u;
+
+  if(player_battery == 0xFFu)
+  {
+    /* first frame of the visit: the whole track, dim */
+    app_lcd_fill_rect(APP_DISPLAY_PLAYER_BATT_X, APP_DISPLAY_PLAYER_BATT_Y,
+                      APP_DISPLAY_PLAYER_BATT_W, APP_DISPLAY_PLAYER_BATT_H,
+                      APP_DISPLAY_PLAYER_BATT_TRACK);
+    old_fill = 0u;
+  }
+  else if(player_battery_known != 0u)
+  {
+    old_fill = (uint16_t)(((uint32_t)player_battery *
+                           APP_DISPLAY_PLAYER_BATT_W) / 100u);
+  }
+  else
+  {
+    old_fill = 0u;
+  }
+
+  fill = (view->battery_known != 0u)
+         ? (uint16_t)(((uint32_t)pct * APP_DISPLAY_PLAYER_BATT_W) / 100u)
+         : 0u;
+
+  if(fill > old_fill)
+  {
+    for(c = old_fill; c < fill; c++)
+    {
+      app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X + c),
+                        APP_DISPLAY_PLAYER_BATT_Y, 1u,
+                        APP_DISPLAY_PLAYER_BATT_H,
+                        app_display_player_batt_color(c));
+    }
+  }
+  else if(fill < old_fill)
+  {
+    /* give the tail back, in the track colour rather than black, so the full
+       scale stays visible */
+    app_lcd_fill_rect((uint16_t)(APP_DISPLAY_PLAYER_BATT_X + fill),
+                      APP_DISPLAY_PLAYER_BATT_Y,
+                      (uint16_t)(old_fill - fill),
+                      APP_DISPLAY_PLAYER_BATT_H,
+                      APP_DISPLAY_PLAYER_BATT_TRACK);
+  }
+
+  player_battery = (view->battery_known != 0u) ? pct : 0u;
+  player_battery_known = (view->battery_known != 0u) ? 1u : 0u;
 }
 
 /**
@@ -1092,8 +1208,9 @@ void app_display_refresh(const app_display_view_type *view)
   *         painted whole: each is a set of slots that repaint on their own, so
   *         what a change costs is the slot it landed in.
   *           mode    top row,   68 px wide   on an input change
-  *           eq      top row,  160 px wide   on a key press or a phone change
-  *           pack    top row,   76 px wide   about once a second
+  *           eq      top row,  136 px wide   on a key press or a phone change
+  *           bat bar top row,   64 px wide   the columns that moved, once a second
+  *           pack    top row,   32 px wide   the percentage text, once a second
   *           bt      row two,  164 px wide   on a state or strength change
   *           track   row two,   32 px wide   on a double click
   *           title   320x16  10240 bytes  2.7 ms   on a track change
@@ -1158,12 +1275,25 @@ void app_display_show_player(const app_display_player_type *view)
     player_volume_num[0] = '\0';
     player_position_s = 0xFFFFu;
     player_duration_s = 0xFFFFu;
+    player_battery = 0xFFu;
+    player_battery_known = 0u;
   }
 
   /* the two upper rows. each painter decides for itself which of its slots has
      moved, so a pack reading, a curve the phone changed and a status word all
      arrive without repainting each other. */
   app_display_player_paint_top(view);
+
+  /* the pack bar beside the percentage. the text slot above has its own cache;
+     the bar repaints only when the reading or its known flag moved, and then
+     only the columns between the old and the new end. */
+  if((player_battery == 0xFFu) ||
+     (view->battery_known != player_battery_known) ||
+     ((view->battery_known != 0u) && (view->battery != player_battery)))
+  {
+    app_display_player_paint_battery(view);
+  }
+
   app_display_player_paint_bt(view);
 
   if(view->title_version != player_title_version)

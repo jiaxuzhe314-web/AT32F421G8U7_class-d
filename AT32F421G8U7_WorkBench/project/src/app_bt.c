@@ -393,9 +393,9 @@ static uint16_t bt_write_index(void)
   *
   *         the spin is bounded. a port that never reports ready is a dead
   *         peripheral, and waiting for it forever would take the whole unit
-  *         down with it - including the power key's five second hold, which is
-  *         the only way out. dropping the byte instead costs one command on a
-  *         bus that is already broken.
+  *         down with it - including the power key's long-press shutdown hold,
+  *         which is the only way out. dropping the byte instead costs one
+  *         command on a bus that is already broken.
   */
 static void bt_tx_byte(uint8_t b)
 {
@@ -1513,6 +1513,23 @@ void app_bt_power_down(void)
   if(bt_started == 0u) return;
 
   bt_send_quiet("AT+MODE=SLEEP");
+  bt_started = 0u;
+}
+
+/**
+  * @brief  hold the module in reset, the hard way off
+  * @param  none
+  * @retval none
+  * @note   stronger than app_bt_power_down(): the sleep command needs a
+  *         module that still listens, and this does not. pb4 is RESTBT, driven
+  *         low puts the module in reset regardless of what it was doing and
+  *         however it answered. for the undervoltage cut the module must stop
+  *         drawing current before the rail goes; the driver is parked the same
+  *         way app_bt_power_down() parks it, so nothing polls a held module.
+  */
+void app_bt_hold_reset(void)
+{
+  gpio_bits_reset(RESTBT_GPIO_PORT, RESTBT_PIN);
   bt_started = 0u;
 }
 

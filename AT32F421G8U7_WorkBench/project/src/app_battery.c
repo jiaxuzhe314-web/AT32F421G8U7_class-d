@@ -26,6 +26,9 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "app_battery.h"
+#include "app_backend.h"
+#include "app_input.h"
+#include "app_bt.h"
 
 /* add user code begin 0 */
 /* there are two things worth knowing about this board that the code below is
@@ -43,11 +46,10 @@
    that is nearly flat. the table below is the usual curve instead.
 
    what is deliberately NOT here: any attempt to measure the adc's own supply
-   and correct against it. wk_adc1_init() did enable the internal reference and
-   the temperature sensor, which is the material for that correction, but the
-   divider constants below are what the percentage actually depends on and they
-   are not confirmed yet - refining the reference before the divider is right
-   would be measuring the wrong error. */
+   and correct against it. the divider constants below are the board's
+   510k/100k divider and the reference is the nominal 3300 mv. the internal
+   reference wk_adc1_init() enabled is the material for that correction if the
+   absolute voltage ever needs to be tighter than this. */
 /* add user code end 0 */
 
 /* private define ------------------------------------------------------------*/
@@ -88,6 +90,11 @@
 /* the pack is 12 bit, right aligned, against APP_BATTERY_VREF_MV */
 #define APP_BATTERY_ADC_FULL_SCALE   4095u
 
+/* the smooth on the pack voltage. each new reading moves the figure used for
+   the percentage by a quarter of the step; the first reading seeds the
+   filter directly so there is no ramp up from zero at boot. */
+#define APP_BATTERY_FILTER_SHIFT        2u
+
 /* add user code end private define */
 
 /* private typedef -----------------------------------------------------------*/
@@ -126,13 +133,24 @@ static uint16_t bat_raw;
 /* the run of conversions being averaged into one reading */
 static uint32_t bat_acc;
 static uint8_t  bat_sampled;
-static uint16_t bat_pack_mv;
+static uint16_t bat_pack_mv;        /* filtered, what the percentage is made from */
+static uint16_t bat_pack_mv_raw;    /* the reading before the filter */
+static uint8_t  bat_have_reading;   /* 1 once the filter has been seeded */
 
 /* the percentage starts at "no reading" rather than at zero, and it has to be
    set here as well as in app_battery_init(). the screen asks for it every pass
    of the main loop, and the moment between the first frame and the first
    reading must not come out as an empty pack. */
-static uint8_t bat_percent = APP_BATTERY_UNKNOWN;
+static volatile uint8_t bat_percent = APP_BATTERY_UNKNOWN;
+
+/* set once a filtered reading has landed. the boot gate refuses to latch the
+   rail before this - a pack nobody has measured yet is not a healthy pack. */
+static volatile uint8_t bat_ready;
+
+/* the undervoltage latch. set as the cut below is taken, and cleared only by
+   app_battery_boot_ok() - never by a rebound in voltage while the unit is
+   still running, which is exactly what happens when the load goes away. */
+static volatile uint8_t bat_uv_locked;
 
 /* the discharge curve. a lithium cell holds most of its charge inside a
    shallow plateau around 3.7v and then falls away quickly at each end, which is
@@ -267,17 +285,67 @@ static uint8_t app_battery_from_mv(uint16_t mv)
   */
 static void app_battery_apply(void)
 {
-  bat_pack_mv = app_battery_scale(bat_raw);
+  uint32_t mixed;
+
+  bat_pack_mv_raw = app_battery_scale(bat_raw);
+
+  if(bat_have_reading == 0u)
+  {
+    /* seed from the first real reading. a ramp up from zero would read as an
+       empty pack for a minute after every boot. */
+    bat_pack_mv = bat_pack_mv_raw;
+    bat_have_reading = 1u;
+  }
+  else
+  {
+    /* EMA, one quarter of the gap per reading, rounded to nearest */
+    mixed = (uint32_t)bat_pack_mv * ((1u << APP_BATTERY_FILTER_SHIFT) - 1u) +
+            (uint32_t)bat_pack_mv_raw +
+            (1u << (APP_BATTERY_FILTER_SHIFT - 1u));
+    bat_pack_mv = (uint16_t)(mixed >> APP_BATTERY_FILTER_SHIFT);
+  }
 
   bat_percent = app_battery_from_mv((uint16_t)(bat_pack_mv / APP_BATTERY_CELLS));
+  bat_ready = 1u;
 
-  /* the voltage and the raw count behind it, once a second. this is the trace
-     the divider constants above get set from: put a known voltage on the pack,
-     read the number here, and the ratio falls out of it. leave it in until
-     those constants are confirmed - a percentage with unconfirmed constants is
-     decoration. */
-  printf("[bat] pack %umv/%u %u%%\r\n",
-         (unsigned int)bat_pack_mv, (unsigned int)bat_raw,
+  /* the protection. the mute is a force on top of whatever the player asked
+     for, so a pause or a call and this can both hold the amplifier silent
+     without either clearing the other. the cut fires only on the edge into
+     it: once bat_uv_locked is set, a rebound above the threshold (the load is
+     gone the moment the amplifier mutes) must not bring the unit back - only
+     a boot that reads above APP_BATTERY_BOOT_PERCENT clears the latch. */
+  if(bat_percent < APP_BATTERY_CUT_PERCENT)
+  {
+    app_backend_amp_battery_mute(1u);
+
+    if(bat_uv_locked == 0u)
+    {
+      bat_uv_locked = 1u;
+
+      /* order matters. the bluetooth module goes to sleep and the settings are
+         written while the rail is still latched, and POWER is pulled low as
+         the very last action. unlike the key shutdown there is no finger on
+         the key holding the rail up to cover the flash erase. */
+      app_power_down();
+      /* and then hold the module in reset: AT+MODE=SLEEP only works if the
+         module still answers, the reset line (pb4, RESTBT) does not care */
+      app_bt_hold_reset();
+      app_input_power_cut();
+    }
+  }
+  else if((bat_uv_locked != 0u) || (bat_percent < APP_BATTERY_MUTE_PERCENT))
+  {
+    app_backend_amp_battery_mute(1u);
+  }
+  else
+  {
+    app_backend_amp_battery_mute(0u);
+  }
+
+  /* the filtered voltage, the raw reading behind it and the percentage, once
+     a second, for the trace. */
+  printf("[bat] pack %umv raw %umv %u%%\r\n",
+         (unsigned int)bat_pack_mv, (unsigned int)bat_pack_mv_raw,
          (unsigned int)bat_percent);
 }
 
@@ -300,6 +368,12 @@ void app_battery_init(void)
 
   bat_raw        = 0u;
   bat_pack_mv    = 0u;
+  bat_pack_mv_raw = 0u;
+  bat_have_reading = 0u;
+  bat_acc        = 0u;
+  bat_sampled    = 0u;
+  bat_ready      = 0u;
+  bat_uv_locked  = 0u;
 
   bat_percent = APP_BATTERY_UNKNOWN;
 
@@ -406,4 +480,24 @@ uint8_t app_battery_percent(void)
 uint16_t app_battery_pack_mv(void)
 {
   return bat_pack_mv;
+}
+
+/**
+  * @brief  may the rail be latched, and has the pack recovered
+  * @param  none
+  * @retval 1 when a filtered reading exists and the pack is strictly above
+  *         APP_BATTERY_BOOT_PERCENT, 0 otherwise
+  * @note   called from the 1ms key interrupt at the boot latch threshold, so
+  *         it is two byte reads and a store and nothing that can block. a
+  *         pass clears the undervoltage latch; that is the only place it is
+  *         cleared, which is what keeps a voltage rebound from restarting a
+  *         pack that was emptied under load.
+  */
+uint8_t app_battery_boot_ok(void)
+{
+  if((bat_ready == 0u) || (bat_percent == APP_BATTERY_UNKNOWN)) return 0u;
+  if(bat_percent <= APP_BATTERY_BOOT_PERCENT) return 0u;
+
+  bat_uv_locked = 0u;
+  return 1u;
 }

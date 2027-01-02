@@ -28,6 +28,7 @@
 #include "app_input.h"
 #include "app_encoder.h"
 #include "app_backend.h"
+#include "app_battery.h"
 
 /* add user code begin 0 */
 /* the key holds power while it is down, so the mcu only keeps running once
@@ -106,7 +107,7 @@ typedef enum
    the boot hold straight into run mode and powers the unit off the instant it
    finishes latching.
 
-   there is no separate shutdown countdown to clear, either: the five second
+   there is no separate shutdown countdown to clear, either: the shutdown
    hold is that same subtraction. clearing it therefore means moving the
    baseline forward, which is what app_key_seek_note() does. */
 static volatile uint32_t ms_tick;
@@ -182,6 +183,13 @@ static void app_key_threshold_check(void)
   {
     if((ms_tick - press_tick) >= BOOT_LATCH_MS)
     {
+      /* the pack has to vouch for the rail before it is latched: no reading
+         yet, or APP_BATTERY_BOOT_PERCENT or less, and the unit does not stay
+         on. a pass is also what clears a previous undervoltage latch. the key
+         is still held, so the mcu keeps running until it is released - the
+         check simply repeats every tick while the hold continues. */
+      if(app_battery_boot_ok() == 0u) return;
+
       gpio_bits_set(POWER_GPIO_PORT, POWER_PIN);
       input_state = S_BOOT_WAIT_REL;
 
@@ -249,7 +257,8 @@ static void app_key_edge(uint8_t pressed)
       {
         /* the hold that latched power is not a ui event, and run mode timing
            has to start from the next, fresh press - otherwise the tail of that
-           same hold runs past 5s and shuts the unit straight back down */
+           same hold runs past RUN_SHUTDOWN_MS and shuts the unit straight
+           back down */
         app_encoder_enable();
         /* the panel was already lit when the latch completed, in
            app_key_threshold_check() - there is nothing to do about it here, and
@@ -498,6 +507,38 @@ void app_input_poll(void)
   /* add user code end app_input_poll 1 */
 }
 
+/**
+  * @brief  drop the rail from the main loop, for the undervoltage protection
+  * @param  none
+  * @retval none
+  * @note   the last step of a battery-forced shutdown. the caller has already
+  *         muted the amplifier, put the bluetooth module to sleep and written
+  *         the settings - all of which needs the rail. unlike the key hold
+  *         shutdown, POWER is not touched from the isr: there is no finger on
+  *         the key to cover the flash write, so the pin is pulled low here and
+  *         nothing may be assumed to run after it unless the key is still
+  *         down. the input state is parked in SHUT_WAIT_REL so a release arms
+  *         nothing, and the boot check is what decides the next power-up.
+  */
+void app_input_power_cut(void)
+{
+  __disable_irq();
+  input_state = S_SHUT_WAIT_REL;
+  click_state = CLICK_NONE;
+  key_modifier = 0u;
+  short_cnt = 0u;
+  long_cnt = 0u;
+  double_cnt = 0u;
+  power_on_flag = 0u;
+  __enable_irq();
+
+  /* the two things that can still react before the rail is gone: the encoder
+     scan and the backlight are switched off, then POWER is released last. */
+  app_encoder_disable();
+  app_backend_backlight_off();
+  gpio_bits_reset(POWER_GPIO_PORT, POWER_PIN);
+}
+
 /* add user code begin 2 */
 
 /**
@@ -538,7 +579,7 @@ void app_key_seek_note(void)
   {
     key_modifier = 1u;
     /* the shutdown hold measures from here, so a seek that keeps going never
-       reaches five seconds */
+       reaches RUN_SHUTDOWN_MS */
     press_tick = ms_tick;
   }
 

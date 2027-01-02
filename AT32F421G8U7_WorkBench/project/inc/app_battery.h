@@ -42,6 +42,14 @@ extern "C" {
    battery, and it must not be mistaken for "no idea". */
 #define APP_BATTERY_UNKNOWN     0xFFu
 
+/* the protection thresholds, as a percentage of the pack. below 10 percent
+   the amplifier is forced silent, below 5 percent the rail is dropped. the
+   boot check needs strictly more than 10 percent before the power latch is
+   allowed to close. */
+#define APP_BATTERY_MUTE_PERCENT   10u
+#define APP_BATTERY_CUT_PERCENT     5u
+#define APP_BATTERY_BOOT_PERCENT   10u
+
 /* exported functions ------------------------------------------------------- */
 /* the adc side of this is already up: wk_adc1_init() configured channel 9 on
    pb1 and calibrated it. this only starts the tick.
@@ -69,6 +77,14 @@ uint8_t app_battery_percent(void);
 /* the pack voltage the percentage was derived from, in millivolts, for the
    trace. 0 before the first reading. */
 uint16_t app_battery_pack_mv(void);
+
+/* the boot gate. 1 only once a filtered reading has landed and the pack is
+   strictly above APP_BATTERY_BOOT_PERCENT. a pass also clears the
+   undervoltage latch left by a previous forced shutdown, so the key isr may
+   call this (it is two byte reads and a store, never blocking). until a
+   reading exists the answer is 0, which keeps a pack that cannot be measured
+   from latching the rail. */
+uint8_t app_battery_boot_ok(void);
 
 #ifdef __cplusplus
 }

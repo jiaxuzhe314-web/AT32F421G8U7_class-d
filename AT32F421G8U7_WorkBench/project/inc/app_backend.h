@@ -162,6 +162,12 @@ void app_backend_bt_seek(uint8_t forward);
    leaving the level the user set exactly where it was. */
 void app_backend_amp_mute(uint8_t on);
 
+/* the undervoltage protection's own mute, a force laid over the one above.
+   while it is on the amplifier stays mute whatever the player asks for; when
+   it is released the player's last request takes over again. the volume is
+   never touched. */
+void app_backend_amp_battery_mute(uint8_t on);
+
 /* add user code end exported functions */
 
 #ifdef __cplusplus

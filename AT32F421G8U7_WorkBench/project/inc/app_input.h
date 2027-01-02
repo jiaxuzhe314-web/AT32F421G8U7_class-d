@@ -67,7 +67,7 @@ extern "C" {
    resting a finger on the key is not mistaken for either event. */
 #define RUN_LONG_MS            2000
 /* hold this long in run mode to power off, triggers without waiting for release */
-#define RUN_SHUTDOWN_MS        5000
+#define RUN_SHUTDOWN_MS        3000
 
 /* how long a short release is held back to see whether a second click follows.
    two confirmed clicks closer together than this are one double click instead
@@ -120,6 +120,12 @@ void app_power_down(void);
    from here. a tap that never latches never reaches this. */
 void app_power_on(void);
 
+/* drop the power latch from the main loop, for an undervoltage shutdown. the
+   caller has already silenced the amplifier, put the module to sleep and
+   saved the settings; the rail may disappear as soon as this returns unless
+   the key is still held down. */
+void app_input_power_cut(void);
+
 /* add user code begin exported functions */
 /* the debounced key level: 1 while the key is down. this is the level the state
    machine has already filtered, not a raw pin read, so contact bounce cannot
@@ -138,7 +144,7 @@ uint8_t app_key_is_down(void);
        used for seeking is not mistaken for a menu press and does not throw the
        ui back out of the screen it is on;
      - the shutdown hold restarts from now, so a seek that runs long cannot
-       reach five seconds and power the unit off in the middle of itself.
+       reach RUN_SHUTDOWN_MS and power the unit off in the middle of itself.
 
    call it once for every detent treated as a seek. a call made with the key
    already up does nothing. */

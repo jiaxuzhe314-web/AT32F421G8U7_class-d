@@ -116,6 +116,11 @@ void app_bt_start(void);
    never completed - it does nothing when the module was never released. */
 void app_bt_power_down(void);
 
+/* pull the module's reset line low and park the driver. unlike the sleep
+   command above this does not depend on the module answering: it is the hard
+   off used by the undervoltage cutoff before the rail is dropped. */
+void app_bt_hold_reset(void);
+
 /* one millisecond. hangs off the tmr16 handler beside the key scan, the encoder
    and the battery clock - it is the same shape as those three and for the same
    reason: the boot state machine needs a clock and it is not allowed to run

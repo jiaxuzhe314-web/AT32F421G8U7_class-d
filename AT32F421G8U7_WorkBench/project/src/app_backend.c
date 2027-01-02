@@ -85,15 +85,28 @@
    piece of state in an otherwise stateless file. */
 static int16_t backlight_level;
 
+/* amplifier mute is asked for by two sources: the player (pause, a call) and
+   the undervoltage protection. the wire only ever carries their OR, so one
+   can never clear what the other is holding. */
+static uint8_t amp_mute_user;
+static uint8_t amp_mute_battery;
+
 /* add user code end private variables */
 
 /* private function prototypes --------------------------------------------*/
 /* add user code begin function prototypes */
-
+static void app_backend_amp_mute_apply(void);
 /* add user code end function prototypes */
 
 /* private user code ---------------------------------------------------------*/
 /* add user code begin 1 */
+
+/* push the resolved mute state at the amplifier. app_amp_mute() compares
+   against what it last wrote, so an unchanged request costs nothing. */
+static void app_backend_amp_mute_apply(void)
+{
+  app_amp_mute(((amp_mute_user != 0u) || (amp_mute_battery != 0u)) ? 1u : 0u);
+}
 
 /* add user code end 1 */
 
@@ -334,7 +347,25 @@ void app_backend_bt_seek(uint8_t forward)
   */
 void app_backend_amp_mute(uint8_t on)
 {
-  app_amp_mute(on);
+  amp_mute_user = (on != 0u) ? 1u : 0u;
+  app_backend_amp_mute_apply();
+}
+
+/**
+  * @brief  mute the amplifier by force, for the undervoltage protection
+  * @param  on: 1 to hold it silent, 0 to let the player's own mute decide
+  * @retval none
+  * @note   a second mute source laid over app_backend_amp_mute() rather than
+  *         replacing it: the protection must survive a pause, a resume or a
+  *         call state change, and must give the panel back to the player once
+  *         the pack is healthy again. the volume is untouched either way.
+  *         safe to call every reading - an unchanged effective state is a
+  *         compare in the driver and no bus traffic.
+  */
+void app_backend_amp_battery_mute(uint8_t on)
+{
+  amp_mute_battery = (on != 0u) ? 1u : 0u;
+  app_backend_amp_mute_apply();
 }
 
 /* add user code end 2 */
